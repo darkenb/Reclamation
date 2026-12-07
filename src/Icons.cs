@@ -30,7 +30,7 @@ namespace TrashStation
         {
             if (!File.Exists(path)) return null;
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true) { name = Path.GetFileNameWithoutExtension(path) };
-            if (!tex.LoadImage(File.ReadAllBytes(path))) return null;
+            if (!tex.LoadImage(File.ReadAllBytes(path))) { Object.Destroy(tex); return null; }
             tex.wrapMode = TextureWrapMode.Clamp;
             return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f));
         }

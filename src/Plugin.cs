@@ -10,12 +10,12 @@ using CommonAPI.Systems;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 namespace TrashStation
 {
-    [BepInPlugin(Guid, "BUG_Reclamation", "1.0.2")]
+    [BepInPlugin(Guid, "BUG_Reclamation", "1.0.3")]
     [BepInDependency(CommonAPIPlugin.GUID)]
     [BepInDependency("me.xiaoye97.plugin.Dyson.LDBTool")]
     [CommonAPISubmoduleDependency(nameof(ProtoRegistry))]
@@ -77,6 +77,8 @@ namespace TrashStation
             MaxPointsPerMinute = Config.Bind("Incinerator", "MaxPointsPerMinute", 5000, new ConfigDescription(
                 "Points an incinerator burns per minute at full load (each is 100 kJ of fuel, 80 kJ of power): 5000 is 6.67 MW. The thermal plant it copies burns 1620 (2.16 MW). Applies to built incinerators too, after restarting the game.",
                 new AcceptableValueRange<int>(1620, 100000))).Value;
+            Trash.ShiftClickBurn = Config.Bind("General", "ShiftClickBurn", true,
+                "When true, Shift/Ctrl-clicking an inventory stack while a Trash Converter or Incinerator window is open burns it directly into that building.").Value;
             var harmony = patcher = new Harmony(Guid);
             harmony.PatchAll(typeof(Plugin));
             harmony.PatchAll(typeof(Trash));
@@ -109,12 +111,18 @@ namespace TrashStation
                 {
                     int output = Value.Outputs[i];
                     var r = ProtoRegistry.RegisterRecipe(FirstOutputRecipe + i, RecipeType, 60, new[] { PointsItem }, new[] { Value.Price(output) },
-                        new[] { output }, new[] { 1 }, "", 0, Unplaced, Lang.T("Trash Converter"), "Icons/ItemRecipe/assembler-1");
+                        new[] { output }, new[] { 1 }, "", 0, Unplaced, "Trash Converter: " + output, "Icons/ItemRecipe/assembler-1");
                     r.Handcraft = false;
                     outputRecipes.Add(r);
                 }
             }
             Log.LogInfo("Registered in " + clock.ElapsedMilliseconds + " ms");
+        }
+
+        void OnDestroy()
+        {
+            patcher?.UnpatchSelf();
+            patcher = null;
         }
 
         public const string ConverterDesc = "Burns any item that sorters bring, ammunition and buildings included, and turns its points into the Dark Fog item its recipe makes. Every item is worth points by its raw materials, from the simplest to the rarest; the points gather in the converter and each time they reach the recipe's price one item is made. The items it makes are never taken in.";
@@ -217,12 +225,24 @@ namespace TrashStation
             }
         }
 
-        static int Made(RecipeProto recipe, int item) => recipe == null ? 0 : recipe.ResultCounts[Array.IndexOf(recipe.Results, item)];
+        static int Made(RecipeProto recipe, int item)
+        {
+            if (recipe?.Results == null || recipe.ResultCounts == null) return 0;
+            int idx = Array.IndexOf(recipe.Results, item);
+            return idx >= 0 && idx < recipe.ResultCounts.Length ? recipe.ResultCounts[idx] : 0;
+        }
 
         // Multifunction (and BUG_ModsPatch's version of it) sets every recipe's handcraft flag and relinks the items.
+        // Scans loaded assemblies quietly to avoid HarmonyX warnings when Multifunction_mod is not installed.
         static void PatchAllHandcraft(Harmony harmony)
         {
-            var method = AccessTools.TypeByName("Multifunction_mod.GameModify.RecipeModify")?.GetMethod("ApplyRecipeModifications", BindingFlags.Public | BindingFlags.Static);
+            Type type = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType("Multifunction_mod.GameModify.RecipeModify", false);
+                if (type != null) break;
+            }
+            var method = type?.GetMethod("ApplyRecipeModifications", BindingFlags.Public | BindingFlags.Static);
             if (method == null) return;
             harmony.Patch(method, postfix: new HarmonyMethod(typeof(Plugin), nameof(AfterAllHandcraft)));
             Log.LogInfo("Output recipes kept out of Multifunction's all handcraft");
@@ -333,9 +353,12 @@ namespace TrashStation
             int Take(int tab) { int cell = Value.Cell(cells, tab); cells.Add(cell); return cell; }
             void Put(ItemProto item, RecipeProto recipe, int source, params int[] rows)
             {
-                item.GridIndex = recipe.GridIndex = Take(Tab(source));
+                int cell = Take(Tab(source));
+                if (cell == 0) Log.LogWarning(item.name + ": no free replicator cell found on tab " + Tab(source));
+                item.GridIndex = recipe.GridIndex = cell;
                 int key = Value.Slot(keys, rows);
-                keys.Add(key);
+                if (key == 0) Log.LogWarning(item.name + ": no free build-bar slot found");
+                else keys.Add(key);
                 item.BuildIndex = key;
                 if (protos != null && key > 0 && !shown.Contains(item)) protos[key / 100, key % 100] = item;
             }

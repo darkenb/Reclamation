@@ -20,10 +20,11 @@ namespace TrashStation
             {
                 if (r.ReadInt32() != 0x324D5354) throw new InvalidDataException(file + " is not a model file");  // "TSM2"
                 int count = r.ReadInt32(), still = r.ReadInt32(), frames = r.ReadInt32(), indices = r.ReadInt32(), floorIndices = r.ReadInt32(), swatches = r.ReadInt32();
+                if (count <= 0 || still < 0 || still > count || frames < 1 || indices < 0 || floorIndices < 0 || floorIndices > indices || swatches < 0)
+                    throw new InvalidDataException(file + " has invalid TSM2 header counts");
                 var palette = Floats(r, swatches * 8);
                 var uv = Floats(r, count * 2);
-                var tris = new int[indices];
-                for (int i = 0; i < indices; i++) tris[i] = r.ReadInt32();
+                var tris = Ints(r, indices);
                 var fixedPart = Floats(r, still * 9);
                 var moving = Floats(r, frames * (count - still) * 9);
 
@@ -92,25 +93,45 @@ namespace TrashStation
             return f;
         }
 
+        static int[] Ints(BinaryReader r, int n)
+        {
+            var bytes = r.ReadBytes(n * 4);
+            if (bytes.Length != n * 4) throw new EndOfStreamException();
+            var dst = new int[n];
+            Buffer.BlockCopy(bytes, 0, dst, 0, bytes.Length);
+            return dst;
+        }
+
         // Palette entry: albedo rgb, metallic, smoothness, emission rgb. The shader reads metallic from R, opacity from G
         // and smoothness from A of _MS_Tex; emission from RGB of _EmissionTex.
         // Baked textures beside the model file (<model>_a.png albedo, _n.png normal, _s.png metallic/opacity/smoothness,
-        // _e.png emission) win over the palette swatches.
+        // _e.png emission) win over the palette swatches without allocating unused swatch textures.
         static Material Material(Material template, float[] palette, int swatches, string name, string baked)
         {
-            var mat = Swatches(template, palette, swatches, name);
             var a = Png(baked + "_a.png", false);
             var s = Png(baked + "_s.png", true);
             var e = Png(baked + "_e.png", false);
             var n = Png(baked + "_n.png", true);
             if (a != null && s != null && e != null)
             {
-                if (n != null) mat.SetTexture("_NormalTex", n);
+                var mat = new Material(template) { name = name };
                 mat.SetTexture("_MainTex", a);
                 mat.SetTexture("_MS_Tex", s);
                 mat.SetTexture("_EmissionTex", e);
+                mat.SetTexture("_NormalTex", n != null ? n : Solid(new Color(1, 0.5f, 0.5f, 0.5f), true, name + "-n"));
+                mat.SetColor("_Color", Color.white);
+                mat.SetColor("_EmissionMask", Color.white);
+                mat.SetFloat("_AlbedoMultiplier", 1f);
+                mat.SetFloat("_EmissionMultiplier", 3f);
+                mat.SetFloat("_EmissionJitter", 0f);
+                mat.SetFloat("_AlphaClip", 0f);
+                return mat;
             }
-            return mat;
+            if (a != null) UnityEngine.Object.Destroy(a);
+            if (s != null) UnityEngine.Object.Destroy(s);
+            if (e != null) UnityEngine.Object.Destroy(e);
+            if (n != null) UnityEngine.Object.Destroy(n);
+            return Swatches(template, palette, swatches, name);
         }
 
         // The floor: the game's foundation pattern reform-7 as it is (plates with grilles: colour and bumps), only a little
@@ -157,8 +178,18 @@ namespace TrashStation
         {
             if (!File.Exists(path)) return null;
             var t = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear) { name = Path.GetFileNameWithoutExtension(path), wrapMode = TextureWrapMode.Clamp, anisoLevel = 4 };
-            if (!t.LoadImage(File.ReadAllBytes(path), false)) return null;
-            t.Apply(true, true);
+            if (!t.LoadImage(File.ReadAllBytes(path), false))
+            {
+                UnityEngine.Object.Destroy(t);
+                return null;
+            }
+            if ((t.width & 3) == 0 && (t.height & 3) == 0)
+            {
+                t.Apply(true, false);
+                t.Compress(true);
+                t.Apply(false, true);
+            }
+            else t.Apply(true, true);
             return t;
         }
 

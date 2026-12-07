@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Threading;
 using HarmonyLib;
 using UnityEngine;
@@ -14,6 +15,12 @@ namespace TrashStation
     // methods (GenesisBook) keep working for every other building.
     static class Trash
     {
+        internal static bool ShiftClickBurn = true;
+        static readonly Vector3[] cornersScratch = new Vector3[4];
+        static readonly FieldInfo gridIconIndexArrayField = AccessTools.Field(typeof(UIStorageGrid), "iconIndexArray");
+        static readonly FieldInfo gridIconIndexBufferField = AccessTools.Field(typeof(UIStorageGrid), "iconIndexBuffer");
+        static readonly FieldInfo gridNumTextsField = AccessTools.Field(typeof(UIStorageGrid), "numTexts");
+
         // heat: asked by an incinerator (energy), else by a converter (points).
         static bool Taken(int item, bool heat = false) => heat ? Plugin.HeatOf(item) > 0 : Plugin.PointsOf(item) > 0;
 
@@ -168,14 +175,18 @@ namespace TrashStation
         static int OnBelt(CargoPath path, int index, int length, int filter, bool heat)
         {
             var buffer = path.buffer;
-            int end = Math.Min(Math.Max(index, 0) + length, path.pathLength);
-            for (int i = Math.Max(0, Math.Min(index, path.pathLength - 1)); i < end; i++)
+            var cargoPool = path.cargoContainer?.cargoPool;
+            if (buffer == null || cargoPool == null || path.pathLength <= 0) return 0;
+            int end = Math.Min(Math.Max(index, 0) + length, Math.Min(path.pathLength, buffer.Length));
+            for (int i = Math.Max(0, Math.Min(index, end - 1)); i < end; i++)
             {
-                if (buffer[i] < 246) continue;
-                i += 250 - buffer[i];
+                byte b = buffer[i];
+                if (b < 246 || b > 250) continue;
+                i += 250 - b;
                 if (i + 4 >= buffer.Length) break;
                 int cargo = buffer[i + 1] - 1 + (buffer[i + 2] - 1) * 100 + (buffer[i + 3] - 1) * 10000 + (buffer[i + 4] - 1) * 1000000;
-                int item = path.cargoContainer.cargoPool[cargo].item;
+                if (cargo < 0 || cargo >= cargoPool.Length) continue;
+                int item = cargoPool[cargo].item;
                 if (Wanted(item, filter, heat)) return item;
             }
             return 0;
@@ -188,7 +199,10 @@ namespace TrashStation
             if (p <= 0 || count == 0) return 0;
             ref var a = ref factory.factorySystem.assemblerPool[asmId];
             lock (factory.entityMutexs[a.entityId])
+            {
+                if (a.served[0] >= int.MaxValue) return 0;
                 a.served[0] = (int)Math.Min(int.MaxValue, (long)a.served[0] + (long)p * count);
+            }
             remainInc = 0;
             lastBurned[Key(factory, asmId, false)] = itemId;
             Ledger.Add(Key(factory, asmId, false), itemId, count, p);
@@ -197,12 +211,12 @@ namespace TrashStation
         }
 
         // Incinerator: the item's energy joins the fuel, counted in 100 kJ units of heat; what does not fill a unit, and
-        // what is past the generator's short counter, goes straight into its energy. The item's power level joins the
-        // units as spray does on a real fuel, so the game burns them at that power.
+        // what is past the generator's short counter or fuelInc budget, goes straight into its energy so power level never collapses.
         static int Burn(PlanetFactory factory, int genId, int itemId, byte count, ref byte remainInc, bool byHand = false)
         {
             long e = Plugin.HeatOf(itemId);
             if (e <= 0 || count == 0) return 0;
+            int level = Plugin.LevelOf(itemId);
             ref var g = ref factory.powerSystem.genPool[genId];
             lock (factory.entityMutexs[g.entityId])
             {
@@ -215,11 +229,10 @@ namespace TrashStation
                     g.fuelInc = 0;
                     g.fuelHeat = Value.JoulesPerPoint;
                 }
-                long joules = e * count, all = g.fuelCount + joules / Value.JoulesPerPoint;
-                int before = g.fuelCount;
-                g.fuelCount = (short)Math.Min(short.MaxValue, all);
-                g.fuelEnergy += (all - g.fuelCount) * Value.JoulesPerPoint + joules % Value.JoulesPerPoint;
-                g.fuelInc = (short)Math.Min(short.MaxValue, g.fuelInc + (long)Plugin.LevelOf(itemId) * (g.fuelCount - before));
+                Value.MergeFuel(g.fuelCount, g.fuelInc, g.fuelEnergy, e, count, level, out short newCount, out short newInc, out long newEnergy);
+                g.fuelCount = newCount;
+                g.fuelInc = newInc;
+                g.fuelEnergy = newEnergy;
             }
             lastBurned[Key(factory, genId, true)] = itemId;
             Ledger.Add(Key(factory, genId, true), itemId, count, e);
@@ -231,10 +244,13 @@ namespace TrashStation
         // Burned items show as consumed in the statistics; points moved as items are not burned.
         static void Burned(PlanetFactory factory, int itemId, int count)
         {
-            if (itemId == Plugin.PointsItem || itemId == Plugin.HeatItem) return;
+            if (itemId == Plugin.PointsItem || itemId == Plugin.HeatItem || itemId < 0) return;
             var stats = GameMain.statistics?.production?.factoryStatPool;
-            if (stats != null && factory.index < stats.Length && stats[factory.index] != null)
-                Interlocked.Add(ref stats[factory.index].consumeRegister[itemId], count);
+            if (stats != null && factory.index >= 0 && factory.index < stats.Length)
+            {
+                var reg = stats[factory.index]?.consumeRegister;
+                if (reg != null && itemId < reg.Length) Interlocked.Add(ref reg[itemId], count);
+            }
         }
 
         // One short line under the fuel rate: the power still waiting in the plant and how long it lasts at full load.
@@ -278,10 +294,9 @@ namespace TrashStation
             }
             Stock(__instance, factory.powerSystem.genPool[genId]);
             var icon = __instance.fuelIcon2.rectTransform;
-            var corners = new Vector3[4];
-            icon.GetWorldCorners(corners);
+            icon.GetWorldCorners(cornersScratch);
             // Right of the fuel slot, centred on it.
-            var middle = (corners[2] + corners[3]) / 2;
+            var middle = (cornersScratch[2] + cornersScratch[3]) / 2;
             incineratorPanel.Show((RectTransform)__instance.transform, __instance.fuelText2.font, Key(factory, genId, true), middle + icon.TransformVector(new Vector3(18, 13, 0)));
             if (factory.powerSystem.genPool[genId].fuelCount <= 0) return;
             var item = lastBurned.TryGetValue(Key(factory, genId, true), out int id) ? LDB.items.Select(id) : null;
@@ -302,9 +317,8 @@ namespace TrashStation
             var box = __instance.servingBox;
             if (factory == null || box == null || !Converter(factory, assembler.id) || assembler.served[0] <= 0) return;
             if (!lastBurned.TryGetValue(Key(factory, assembler.id, false), out int id) || id <= 0 || id >= GameMain.iconSet.itemIconIndex.Length) return;
-            var t = Traverse.Create(box);
-            var icons = t.Field<uint[]>("iconIndexArray").Value;
-            var buffer = t.Field<UnityEngine.ComputeBuffer>("iconIndexBuffer").Value;
+            var icons = gridIconIndexArrayField?.GetValue(box) as uint[];
+            var buffer = gridIconIndexBufferField?.GetValue(box) as UnityEngine.ComputeBuffer;
             if (icons == null || buffer == null) return;
             icons[0] = GameMain.iconSet.itemIconIndex[id] | icons[0] & 0xFF000000u;  // keep the spray arrows
             buffer.SetData(icons);
@@ -329,21 +343,21 @@ namespace TrashStation
             var factory = __instance.factory;
             int id = __instance.assemblerId;
             var grid = __instance.servingBox;
-            var texts = grid != null ? Traverse.Create(grid).Field<Text[]>("numTexts").Value : null;
+            if (factory == null || grid == null || !Converter(factory, id)) { Unstyle(); return; }
+            var texts = gridNumTextsField?.GetValue(grid) as Text[];
             var template = texts != null && texts.Length > 0 ? texts[0] : null;
-            var gridRect = grid != null ? grid.GetComponent<RectTransform>() : null;
-            if (factory == null || template == null || gridRect == null || !Converter(factory, id)) { Unstyle(); return; }
+            var gridRect = grid.transform as RectTransform;
+            if (template == null || gridRect == null) { Unstyle(); return; }
             ref var a = ref factory.factorySystem.assemblerPool[id];
             long held = Math.Max(0, a.served[0]), price = a.recipeExecuteData.requireCounts[0];
 
             if (gridText != template) { if (gridText != null) gridText.enabled = true; gridText = template; }
             template.enabled = false;
-            countText = countText ?? Make(template.font, __instance.windowTrans, "trash-points-count");
-            leftText = leftText ?? Make(template.font, __instance.windowTrans, "trash-points-left");
+            if (countText == null) countText = Make(template.font, __instance.windowTrans, "trash-points-count");
+            if (leftText == null) leftText = Make(template.font, __instance.windowTrans, "trash-points-left");
             // Cell 0 is the 50 x 50 square 2 px in from the grid's top left corner.
-            var corners = new Vector3[4];
-            gridRect.GetWorldCorners(corners);
-            var topLeft = corners[1];
+            gridRect.GetWorldCorners(cornersScratch);
+            var topLeft = cornersScratch[1];
             var down = gridRect.TransformVector(new Vector3(0, -1, 0));
             var right = gridRect.TransformVector(new Vector3(1, 0, 0));
             var color = held >= price ? Color.white : grid.numLackColor;
@@ -408,8 +422,10 @@ namespace TrashStation
             ref var g = ref __instance.powerSystem.genPool[genId];
             int extra = (int)Math.Min(int.MaxValue, g.fuelEnergy / Value.JoulesPerPoint);
             if (extra <= 0) return;
-            g.fuelEnergy -= extra * Value.JoulesPerPoint;
-            UIItemup.Up(Plugin.HeatItem, player.TryAddItemToPackage(Plugin.HeatItem, extra, 0, true, entityId));
+            // Deliver before clearing g.fuelEnergy so an exception never deletes stored heat; throwTrash=true delivers the full `extra`.
+            int added = player.TryAddItemToPackage(Plugin.HeatItem, extra, 0, true, entityId);
+            g.fuelEnergy = Math.Max(0L, g.fuelEnergy - (long)extra * Value.JoulesPerPoint);
+            if (added > 0) UIItemup.Up(Plugin.HeatItem, added);
         }
 
         // A building taken down takes its list along: the next one built gets the same id.
@@ -458,18 +474,45 @@ namespace TrashStation
         {
             var player = __instance.player;
             if (__instance.factory == null || player == null || !Incinerator(__instance.factory, __instance.generatorId)) return true;
-            int id = player.inhandItemId, left = player.inhandItemCount;
-            if (id <= 0 || left <= 0) return false;
+            int id = player.inhandItemId, held = player.inhandItemCount;
+            if (id <= 0 || held <= 0) return false;
             if (!Taken(id, true)) { UIRealtimeTip.Popup(Lang.T("This item cannot be burned")); return false; }
             // As many as fit below the stock sorters stop at; the rest stays in the hand.
             long room = (Value.FullPoints - __instance.factory.powerSystem.genPool[__instance.generatorId].fuelCount) * Value.JoulesPerPoint;
-            int burn = Math.Min(left, Fits(room, Plugin.HeatOf(id)));
+            int burn = Math.Min(held, Fits(room, Plugin.HeatOf(id)));
             if (burn <= 0) { UIRealtimeTip.Popup(Lang.T("The building is full")); return false; }
-            int rest = left - burn;
+            int rest = held - burn;
             byte inc = 0;
-            while (burn > 0 && Burn(__instance.factory, __instance.generatorId, id, (byte)Math.Min(burn, 255), ref inc, true) > 0) burn -= Math.Min(burn, 255);
-            Spent(player, rest + burn);
+            while (burn > 0)
+            {
+                byte chunk = (byte)Math.Min(burn, 255);
+                if (Burn(__instance.factory, __instance.generatorId, id, chunk, ref inc, true) <= 0) break;
+                burn -= chunk;
+            }
+            Spent(player, held, rest + burn);
             return false;
+        }
+
+        static bool BurnHand(Player player)
+        {
+            var window = UIRoot.instance?.uiGame?.generatorWindow;
+            if (window == null || !window.active || window.factory == null || player == null || !Incinerator(window.factory, window.generatorId)) return false;
+            int id = player.inhandItemId, held = player.inhandItemCount;
+            if (id <= 0 || held <= 0 || id == Plugin.HeatItem) return false;
+            if (!Taken(id, true)) { UIRealtimeTip.Popup(Lang.T("This item cannot be burned")); return true; }
+            long room = (Value.FullPoints - window.factory.powerSystem.genPool[window.generatorId].fuelCount) * Value.JoulesPerPoint;
+            int burn = Math.Min(held, Fits(room, Plugin.HeatOf(id)));
+            if (burn <= 0) { UIRealtimeTip.Popup(Lang.T("The building is full")); return true; }
+            int rest = held - burn;
+            byte inc = 0;
+            while (burn > 0)
+            {
+                byte chunk = (byte)Math.Min(burn, 255);
+                if (Burn(window.factory, window.generatorId, id, chunk, ref inc, true) <= 0) break;
+                burn -= chunk;
+            }
+            Spent(player, held, rest + burn);
+            return true;
         }
 
         // The tip over either building shows what its window shows: the item burned last in place of the heat or points it became.
@@ -491,10 +534,14 @@ namespace TrashStation
         // How many items worth `each` it takes to fill `room`: the one that crosses the line still goes in, as a sorter's does.
         static int Fits(long room, long each) => room <= 0 || each <= 0 ? 0 : (int)Math.Min(int.MaxValue, (room + each - 1) / each);
 
-        static void Spent(Player player, int left)
+        static void Spent(Player player, int held, int left)
         {
-            player.SetHandItemCount_Unsafe(left);
             if (left <= 0) { player.SetHandItemId_Unsafe(0); player.SetHandItemCount_Unsafe(0); player.SetHandItemInc_Unsafe(0); }
+            else
+            {
+                player.SetHandItemCount_Unsafe(left);
+                player.SetHandItemInc_Unsafe(Value.SplitRemainingInc(held, player.inhandItemInc, left));
+            }
             VFAudio.Create("transfer-item", null, Vector3.zero, true, 0, -1, -1L);
         }
 
@@ -514,8 +561,13 @@ namespace TrashStation
             int burn = Math.Min(count <= 0 || count > held ? held : count, Fits(room, Plugin.PointsOf(id))), left = burn;
             if (burn <= 0) { UIRealtimeTip.Popup(Lang.T("The building is full")); return true; }
             byte inc = 0;
-            while (left > 0 && Feed(window.factory, window.assemblerId, id, (byte)Math.Min(left, 255), ref inc) > 0) left -= Math.Min(left, 255);
-            Spent(player, held - burn + left);
+            while (left > 0)
+            {
+                byte chunk = (byte)Math.Min(left, 255);
+                if (Feed(window.factory, window.assemblerId, id, chunk, ref inc) <= 0) break;
+                left -= chunk;
+            }
+            Spent(player, held, held - burn + left);
             window.SyncServingStorage();
             return true;
         }
@@ -542,10 +594,16 @@ namespace TrashStation
             int id = 0;
             if (!fromPackage)
             {
-                if (player.inhandItemCount <= 0 || !Taken(player.inhandItemId, !converter)) return false;
+                int held = player.inhandItemCount;
+                if (held <= 0 || !Taken(player.inhandItemId, !converter)) return false;
                 id = player.inhandItemId;
-                player.SetHandItemCount_Unsafe(player.inhandItemCount - 1);
-                if (player.inhandItemCount <= 0) { player.SetHandItemId_Unsafe(0); player.SetHandItemCount_Unsafe(0); player.SetHandItemInc_Unsafe(0); }
+                int left = held - 1;
+                if (left <= 0) { player.SetHandItemId_Unsafe(0); player.SetHandItemCount_Unsafe(0); player.SetHandItemInc_Unsafe(0); }
+                else
+                {
+                    player.SetHandItemCount_Unsafe(left);
+                    player.SetHandItemInc_Unsafe(Value.SplitRemainingInc(held, player.inhandItemInc, left));
+                }
             }
             else
             {
@@ -572,8 +630,12 @@ namespace TrashStation
             return window == null || __instance != window.servingBox || !FeedHand(player, count);
         }
 
-        // Shift or Ctrl click in the inventory while the converter's window is open sends the stack to it.
+        // Shift or Ctrl click in the inventory while a converter or incinerator window is open sends the stack to it.
         [HarmonyPostfix, HarmonyPatch(typeof(Player), nameof(Player.IntendToTransferItems))]
-        static void Sent(Player __instance) => FeedHand(__instance, 0);
+        static void Sent(Player __instance)
+        {
+            if (!ShiftClickBurn) return;
+            if (!FeedHand(__instance, 0)) BurnHand(__instance);
+        }
     }
 }

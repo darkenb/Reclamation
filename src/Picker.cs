@@ -24,7 +24,7 @@ namespace TrashStation
             return filter != null && recipe != null && filter(recipe);
         }
 
-        [HarmonyPostfix, HarmonyPatch(typeof(UIRecipePicker), "_OnOpen")]
+        [HarmonyPostfix, HarmonyPatch(typeof(UIRecipePicker), "_OnOpen"), HarmonyAfter("bug.dsp.oreenrichment")]
         static void Open(UIRecipePicker __instance)
         {
             Restore(__instance);
@@ -37,6 +37,7 @@ namespace TrashStation
             var t = Traverse.Create(__instance);
             var protos = t.Field<RecipeProto[]>("protoArray").Value;
             var icons = t.Field<uint[]>("indexArray").Value;
+            if (protos == null || icons == null) return;
             Array.Clear(protos, 0, protos.Length);
             Array.Clear(icons, 0, icons.Length);
             int n = 0;

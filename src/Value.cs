@@ -62,8 +62,45 @@ namespace TrashStation
         public static int Points(double cost, long heatValue)
         {
             double p = cost > 0 && !double.IsInfinity(cost) ? Math.Round(cost * PointsPerRaw) : 1;
-            if (heatValue > 0) p = Math.Min(p, heatValue / 2 / JoulesPerPoint);
+            if (heatValue > 0) p = Math.Min(p, Math.Max(1.0, Math.Floor(heatValue / (2.0 * JoulesPerPoint))));
             return (int)Math.Max(1, Math.Min(p, 1_000_000));
+        }
+
+        // Remaining proliferator points after consuming (held - left) items from a held stack; floor-divided so inc/item never grows.
+        public static int SplitRemainingInc(int held, int inc, int left)
+        {
+            if (left <= 0 || inc <= 0 || held <= 0) return 0;
+            if (left >= held) return inc;
+            int kept = (int)((long)inc * left / held);
+            return Math.Max(0, Math.Min(inc, kept));
+        }
+
+        // Merges `count` items of `heatEach` J at spray power `level` into generator fuel counters.
+        // Caps added fuelCount so `fuelInc` never clips at short.MaxValue and collapses `fuelInc / fuelCount`;
+        // overflow joules go straight into `fuelEnergy` (saturating at long.MaxValue).
+        public static void MergeFuel(short fuelCount, short fuelInc, long fuelEnergy, long heatEach, int count, int level,
+            out short newCount, out short newInc, out long newEnergy)
+        {
+            int before = Math.Max(0, (int)fuelCount);
+            int curInc = Math.Max(0, (int)fuelInc);
+            int lvl = Math.Max(0, Math.Min(10, level));
+            long unitsEach = heatEach / JoulesPerPoint;
+            long remEach = heatEach % JoulesPerPoint;
+            long remTotal = remEach * count;
+            long addUnits = unitsEach * count + remTotal / JoulesPerPoint;
+            long remJoules = remTotal % JoulesPerPoint;
+            long all = before + addUnits;
+            int maxByInc = lvl > 0 ? before + Math.Max(0, (short.MaxValue - curInc) / lvl) : short.MaxValue;
+            int cap = Math.Min(short.MaxValue, maxByInc);
+            int target = (int)Math.Min(cap, all);
+            int added = target - before;
+            newCount = (short)target;
+            newInc = (short)Math.Min(short.MaxValue, curInc + (long)lvl * added);
+            long overflowUnits = all - target;
+            long overflowJoules = overflowUnits > long.MaxValue / JoulesPerPoint ? long.MaxValue : overflowUnits * JoulesPerPoint;
+            long curEnergy = Math.Max(0L, fuelEnergy);
+            long afterOverflow = long.MaxValue - curEnergy < overflowJoules ? long.MaxValue : curEnergy + overflowJoules;
+            newEnergy = long.MaxValue - afterOverflow < remJoules ? long.MaxValue : afterOverflow + remJoules;
         }
 
         public static int Price(int output) => Prices[output];

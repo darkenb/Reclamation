@@ -28,7 +28,7 @@ namespace TrashStation
         // shortcut: the left inset is assumed equal to the right one, measure it if the mirrored frame sits off.
         const float BgRight = 15, BgTop = 30, BgBottom = 13, BgLeft = 15;
 
-        RectTransform window, button, panel, content;
+        RectTransform window, ownerBg, button, panel, content;
         Font font;
         Text header;
         readonly List<Image> icons = new List<Image>();
@@ -50,7 +50,7 @@ namespace TrashStation
             if (besideWindow)
             {
                 // Against the window's visible right edge, from its top line down to its bottom.
-                var bg = owner.Find("panel-bg") as RectTransform ?? owner;
+                var bg = ownerBg != null ? ownerBg : owner;
                 var r = bg.rect;
                 panel.position = bg.TransformPoint(new Vector3(r.xMax - BgRight, r.yMax - BgTop, 0));
                 panel.sizeDelta = new Vector2(size.x, r.height - BgTop - BgBottom);
@@ -77,6 +77,7 @@ namespace TrashStation
             button = TextButton(owner, font, Lang.T("Burned"), toggle);
 
             var bg = besideWindow ? owner.Find("panel-bg") : null;
+            ownerBg = bg as RectTransform;
             panel = Box("trash-burned-list", owner, size, bg != null ? Color.clear : besideWindow ? Back : Shade);
             if (bg != null)
             {
@@ -157,6 +158,7 @@ namespace TrashStation
             icons.Add(icon);
             var name = Label(content, font, 13, TextAnchor.MiddleLeft, Color.white);
             At(name.rectTransform, RowHeight + 4, y, width - 130 - RowHeight - 8, RowHeight);
+            name.gameObject.AddComponent<RectMask2D>();
             names.Add(name);
             var count = Label(content, font, 13, TextAnchor.MiddleRight, Color.white);
             At(count.rectTransform, width - 130, y, 56, RowHeight);

@@ -56,6 +56,8 @@ Spray on burned items is lost.
 - Works with GenesisBook, MoreMegaStructure, They Come From Void, DSPCalculator and the BUG mods; item points follow whatever recipes those mods add or change.
 - Replicator cells and build-bar keys are picked when the game starts, among those no other mod uses.
 - Statistics count burned items as consumed and the converter's items as produced.
+- **Note on saves & multiplayer:** Because this mod registers new buildings, items, recipes and a technology, saves that contain placed Trash Converters or Incinerators depend on keeping the mod installed. Nebula multiplayer synchronization is not implemented.
+- **Thermal efficiency note:** Each unit of Heat is 100 kJ of fuel energy; at a standard thermal plant's 80% efficiency it yields 80 kJ of electrical power (if another mod alters the thermal plant's efficiency, the incinerator inherits it).
 
 ## Settings
 
@@ -64,6 +66,7 @@ Spray on burned items is lost.
 | Setting | Default | Meaning |
 |---|---|---|
 | `Language` | English | Language of the mod's own texts: English, Chinese or Turkish |
+| `ShiftClickBurn` | true | Shift/Ctrl-clicking an inventory stack while a Trash Converter or Incinerator window is open burns it into that building |
 | `MaxPointsPerMinute` | 5000 | The incinerator's full load, 1620 to 100000 (5000 is 6.67 MW); built incinerators follow it |
 | `ListX`, `ListUp`, `ListWidth`, `ListHeight` | 170, 25, 525, 147 | Place and size of the burned list in the converter window, within fixed limits |
 
