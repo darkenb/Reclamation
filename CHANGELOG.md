@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Use a separate Reclamation research ID with Astral.
+
 ## 1.0.3
 
 - Fixed proliferator points (`inhandItemInc`) not scaling down when partially burning a held stack by hand or with the fill key (`Tab`).

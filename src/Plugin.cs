@@ -10,12 +10,12 @@ using CommonAPI.Systems;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyFileVersion("1.0.4.0")]
 
 namespace TrashStation
 {
-    [BepInPlugin(Guid, "BUG_Reclamation", "1.0.3")]
+    [BepInPlugin(Guid, "BUG_Reclamation", "1.0.4")]
     [BepInDependency(CommonAPIPlugin.GUID)]
     [BepInDependency("me.xiaoye97.plugin.Dyson.LDBTool")]
     [CommonAPISubmoduleDependency(nameof(ProtoRegistry))]
@@ -24,7 +24,9 @@ namespace TrashStation
         public const string Guid = "bug.dsp.trashstation";
         // Ids free in vanilla, GenesisBook, MoreMegaStructure, They Come From Void and the BUG mods (checked 2026-11-14).
         // Models stay below 728: without GenesisBook the game sizes its model tables to the model count + 64.
-        public const int ConverterItem = 9701, IncineratorItem = 9702, PointsItem = 9703, FirstOutputRecipe = 9704, TechId = 1964;
+        const string AstralGuid = "com.jose.modjose.genesistest";
+        public const int ConverterItem = 9701, IncineratorItem = 9702, PointsItem = 9703, FirstOutputRecipe = 9704;
+        public static int TechId { get; private set; } = 1964;
         public const int HeatItem = 9704;  // an item; recipes 9704+ are a separate table
         public const int LegacyModel = 700, IncineratorModel = 701, ConverterModel = 702;
         public const int AssemblerItem = 2303, PlantItem = 2204;
@@ -171,6 +173,7 @@ namespace TrashStation
         {
             if (ready) return;
             ready = true;
+            TechId = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(AstralGuid) ? 1841 : 1964;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             try { Adopt(); }
             catch (Exception e) { Log.LogError("Buildings keep CommonAPI's defaults: " + e); }
